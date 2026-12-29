@@ -1,0 +1,8 @@
+const vm=require('vm'),fs=require('fs'),assert=require('assert');const elems={};const mock=id=>elems[id]??=({innerHTML:'',value:'',checked:false,textContent:'',classList:{add(){},remove(){}}});
+const c={document:{getElementById:mock,addEventListener(){}},localStorage:{getItem(){return null},setItem(){}},window:{scrollTo(){},setTimeout},setTimeout:()=>0,clearTimeout(){},confirm:()=>true,console};vm.createContext(c);for(const p of ['cases','month','app'])vm.runInContext(fs.readFileSync('frontend/'+p+'.js','utf8'),c);let run=x=>vm.runInContext(x,c);
+run('choose("M",17)');assert(!/monthly budget|id="budget"/i.test(mock('app').innerHTML));assert(mock('app').innerHTML.includes('Financial goal / protection need'));
+for(let [k,v] of Object.entries({goal:'Education',income:'900000',cover:'500000',premium:'50000'}))mock(k).value=v;
+run('action("need")');assert(!/customer budget|over budget/i.test(mock('app').innerHTML));mock('affordability').checked=false;run('action("approve")');assert(!run('C().approved'));mock('affordability').checked=true;run('action("approve")');assert(run('C().approved&&C().affordabilityConfirmed'));
+run('choose("N",17)');for(let [k,v] of Object.entries({goal:'Savings',income:'960000',cover:'800000',premium:'50400'}))mock(k).value=v;run('action("need")');mock('affordability').checked=true;run('action("approve")');assert(!run('C().approved'));assert(!run('proposalFit(C())'));
+run('choose("N",10)');assert(!/monthly budget|budget revised/i.test(mock('app').innerHTML));
+console.log('PASS: no numeric budget fields or sales-facing budget framing; customer suitability confirmation required and unsuitable proposal blocked.');
