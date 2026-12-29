@@ -31,7 +31,11 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.split("?", 1)[0] == "/env.js":
             env = load_env()
-            payload = f"window.__EKA_ENV__={json.dumps({'GROQ_API_KEY': env.get('GROQ_API_KEY', '')})};".encode("utf-8")
+            keys = []
+            for k, v in env.items():
+                if k.startswith("GROQ_API_KEY") and v and v not in keys:
+                    keys.append(v)
+            payload = f"window.__EKA_ENV__={json.dumps({'GROQ_API_KEY': keys[0] if keys else '', 'GROQ_API_KEYS': keys})};".encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/javascript; charset=utf-8")
             self.send_header("Cache-Control", "no-store")

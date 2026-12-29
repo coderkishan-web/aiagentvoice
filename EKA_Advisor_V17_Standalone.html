@@ -785,10 +785,21 @@ function groqPruneCache(){if(liveCallOn||polVoiceOn)return;let p=polState();if(p
 function groqTouchCache(){polState().stoppedAt=0}
 const GROQ_DEFAULT_KEY='';
 const GROQ_API_BASE='https://api.groq.com/openai/v1';
-let groqStatus='',groqBusy=false,groqRecOn=false,groqRecorder=null,groqStream=null,groqChunks=[];
-function groqEnvKey(){return (typeof window!=='undefined'&&window.__EKA_ENV__?.GROQ_API_KEY)||''}
+let groqStatus='',groqBusy=false,groqRecOn=false,groqRecorder=null,groqStream=null,groqChunks=[],groqKeyIdx=0;
+function groqEnvKeys(){
+ let e=typeof window!=='undefined'?window.__EKA_ENV__:null,arr=[];
+ if(Array.isArray(e?.GROQ_API_KEYS))for(let k of e.GROQ_API_KEYS)if(k&&!arr.includes(k))arr.push(k);
+ if(e?.GROQ_API_KEY&&!arr.includes(e.GROQ_API_KEY))arr.push(e.GROQ_API_KEY);
+ return arr;
+}
+function groqKeys(){
+ let arr=[],custom=String(groqState().key||'').trim();
+ if(custom)arr.push(custom);
+ for(let k of groqEnvKeys())if(!arr.includes(k))arr.push(k);
+ return arr;
+}
 function groqState(){let p=polState();p.groq??={key:'',enabled:true,model:'qwen/qwen3.8-27b',sttModel:'whisper-large-v3-turbo',autoSpeak:true};if(p.groq.key===undefined)p.groq.key='';if(p.groq.enabled===undefined)p.groq.enabled=true;if(!p.groq.model||p.groq.model==='openai/gpt-oss-20b')p.groq.model='qwen/qwen3.8-27b';if(!p.groq.sttModel)p.groq.sttModel='whisper-large-v3-turbo';if(p.groq.autoSpeak===undefined)p.groq.autoSpeak=true;return p.groq}
-function groqKey(){return String(groqState().key||groqEnvKey()||'').trim()}
+function groqKey(){let ks=groqKeys();return ks[groqKeyIdx%Math.max(1,ks.length)]||''}
 function groqEnabled(){return !!(groqState().enabled&&groqKey())}
 function groqSet(message){groqStatus=message;if(S.page===23){let g=$('groqStatus');if(g)g.textContent=groqStatus}}
 let liveCallOn=false,ekaThinking=false,ekaSpeakingNow=false,speakHeartbeat=null,groqVadTimer=null,groqAudioCtx=null,bargeRec=null,groqScrollTimers=[];
@@ -904,41 +915,54 @@ function groqSystemPrompt(friendMode=false,q=''){
 }
 const GROQ_CHAT_MODELS=['qwen/qwen3.8-27b','openai/gpt-oss-120b','openai/gpt-oss-20b'];
 async function groqChat(messages,maxTokens=800){
- let key=groqKey();if(!key)throw Error('Missing key');
+ let keys=groqKeys();if(!keys.length)throw Error('Missing key');
  if(typeof fetch==='undefined')throw Error('Fetch API unavailable.');
  let primary=groqState().model,models=[primary,...GROQ_CHAT_MODELS.filter(m=>m!==primary)];
  let lastErr=null;
- for(let m of models){
-  let ctrl=typeof AbortController!=='undefined'?new AbortController():null;
-  let timer=ctrl&&typeof setTimeout!=='undefined'?setTimeout(()=>ctrl.abort(),15000):null;
-  try{
-   let body={model:m,messages,max_tokens:maxTokens,temperature:0.6};
-   if(/gpt-oss/.test(m))body.reasoning_effort='low';
-   let res=await fetch(GROQ_API_BASE+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},body:JSON.stringify(body),signal:ctrl?.signal});
-   let data=await res.json().catch(()=>({}));
-   if(res.status===429||(res.status===400&&/tool/i.test(data?.error?.message||''))){lastErr=Error(data?.error?.message||'HTTP '+res.status);continue}
-   if(!res.ok)throw Error(data?.error?.message||'Groq HTTP '+res.status);
-   let text=String(data?.choices?.[0]?.message?.content||'').replace(/<think>[\s\S]*?<\/think>/gi,'').trim();
-   if(!text){lastErr=Error('Empty response');continue}
-   return text;
-  }catch(e){lastErr=e;if(/abort|network|failed to fetch/i.test(String(e?.message||'')))break}
-  finally{if(timer)clearTimeout(timer)}
+ for(let ki=0;ki<keys.length;ki++){
+  let idx=(groqKeyIdx+ki)%keys.length,key=keys[idx],rateLimitedKey=false;
+  for(let m of models){
+   let ctrl=typeof AbortController!=='undefined'?new AbortController():null;
+   let timer=ctrl&&typeof setTimeout!=='undefined'?setTimeout(()=>ctrl.abort(),15000):null;
+   try{
+    let body={model:m,messages,max_tokens:maxTokens,temperature:0.6};
+    if(/gpt-oss/.test(m))body.reasoning_effort='low';
+    let res=await fetch(GROQ_API_BASE+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},body:JSON.stringify(body),signal:ctrl?.signal});
+    let data=await res.json().catch(()=>({}));
+    if(res.status===401||res.status===403){lastErr=Error(data?.error?.message||'HTTP '+res.status);rateLimitedKey=true;break}
+    if(res.status===429||(res.status===400&&/tool/i.test(data?.error?.message||''))){lastErr=Error(data?.error?.message||'HTTP '+res.status);if(res.status===429)rateLimitedKey=true;continue}
+    if(!res.ok)throw Error(data?.error?.message||'Groq HTTP '+res.status);
+    let text=String(data?.choices?.[0]?.message?.content||'').replace(/<think>[\s\S]*?<\/think>/gi,'').trim();
+    if(!text){lastErr=Error('Empty response');continue}
+    groqKeyIdx=idx;
+    return text;
+   }catch(e){lastErr=e;if(/abort|network|failed to fetch/i.test(String(e?.message||'')))throw e}
+   finally{if(timer)clearTimeout(timer)}
+  }
+  if(!rateLimitedKey)break;
  }
  throw lastErr||Error('Groq unavailable');
 }
 async function groqTranscribe(blob,langCode){
- let key=groqKey();if(!key)throw Error('Groq API key is missing.');
+ let keys=groqKeys();if(!keys.length)throw Error('Missing key');
  if(typeof fetch==='undefined'||typeof FormData==='undefined')throw Error('Browser upload API unavailable.');
  let ext=(blob.type||'').includes('mp4')?'mp4':(blob.type||'').includes('ogg')?'ogg':'webm';
- let fd=new FormData();
- fd.append('file',blob,'voice.'+ext);
- fd.append('model',groqState().sttModel);
- fd.append('language',langCode==='hi-IN'?'hi':'en');
- fd.append('response_format','json');
- let res=await fetch(GROQ_API_BASE+'/audio/transcriptions',{method:'POST',headers:{'Authorization':'Bearer '+key},body:fd});
- let data=await res.json().catch(()=>({}));
- if(!res.ok)throw Error(data?.error?.message||'Groq Whisper HTTP '+res.status);
- return String(data?.text||'').trim();
+ let lastErr=null;
+ for(let ki=0;ki<keys.length;ki++){
+  let idx=(groqKeyIdx+ki)%keys.length,key=keys[idx];
+  let fd=new FormData();
+  fd.append('file',blob,'voice.'+ext);
+  fd.append('model',groqState().sttModel);
+  fd.append('language',langCode==='hi-IN'?'hi':'en');
+  fd.append('response_format','json');
+  let res=await fetch(GROQ_API_BASE+'/audio/transcriptions',{method:'POST',headers:{'Authorization':'Bearer '+key},body:fd});
+  let data=await res.json().catch(()=>({}));
+  if(res.status===429||res.status===401||res.status===403){lastErr=Error(data?.error?.message||'HTTP '+res.status);continue}
+  if(!res.ok)throw Error(data?.error?.message||'Groq Whisper HTTP '+res.status);
+  groqKeyIdx=idx;
+  return String(data?.text||'').trim();
+ }
+ throw lastErr||Error('Groq Whisper unavailable');
 }
 async function groqTest(){
  if(groqBusy)return;
